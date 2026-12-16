@@ -20,7 +20,7 @@ function months(a: string, b: string) {
 const n = (v: string) => parseFloat(String(v).replace("%", "").replace(",", ".")) || 0;
 const money = (v: string) => Number(String(v).replace(/[^\d]/g, "")) || 0;
 
-export function KocForm({ initial }: { initial: KocPayload }) {
+export function KocForm({ initial, canEditSamples = true }: { initial: KocPayload; canEditSamples?: boolean }) {
   const [koc, setKoc] = useState(initial.koc);
   const [contract, setContract] = useState(initial.contract);
   const [pays, setPays] = useState<Pay[]>(initial.payments.length ? initial.payments : [blankPay()]);
@@ -132,6 +132,8 @@ export function KocForm({ initial }: { initial: KocPayload }) {
 
         <section className="card px-6 py-5">
           <h2 className="mb-3.5 text-base font-semibold">4. Mẫu sản phẩm gửi KOC</h2>
+          {!canEditSamples && <p className="mb-3 text-[13px] text-muted">Chỉ quản trị viên thêm, sửa, xoá mẫu. Đơn giá và chiết khấu sửa ở trang Mẫu sản phẩm.</p>}
+          <fieldset disabled={!canEditSamples} className="min-w-0">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] border-collapse text-[13px]">
               <thead><tr className="text-left text-xs text-muted"><th className="py-1.5 pr-2 font-medium">Đợt</th><th className="px-2 font-medium">Sản phẩm</th><th className="w-20 px-2 font-medium">SL</th><th className="w-36 px-2 font-medium">Thu về</th><th className="w-40 px-2 font-medium">Hạn thu về</th><th className="w-11" /></tr></thead>
@@ -154,6 +156,7 @@ export function KocForm({ initial }: { initial: KocPayload }) {
             </table>
           </div>
           <button type="button" className="btn mt-2 min-h-10 border-dashed text-[13px]" onClick={() => setSamples([...samples, { ...blankSample(), batch: samples.at(-1)?.batch ?? "" }])}>+ Thêm sản phẩm</button>
+          </fieldset>
         </section>
 
         <section className="card px-6 py-5">

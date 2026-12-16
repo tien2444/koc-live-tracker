@@ -2,9 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { requireAdmin, requireMember } from "@/lib/data";
+import { AUTH_ON, requireAdmin, requireMember } from "@/lib/data";
 import { normHandle } from "@/lib/format";
 import { checkLive } from "@/lib/live";
+import { catalogPrice } from "@/lib/samples";
 import type { CommitKind, SessionType } from "@/lib/types";
 
 const money = (v: unknown) => Number(String(v ?? "").replace(/[^\d-]/g, "")) || 0;
@@ -26,7 +27,7 @@ export interface KocPayload {
 }
 
 export async function saveKoc(_prev: string | null, form: FormData): Promise<string | null> {
-  const { supabase } = await requireMember();
+  const { supabase, isAdmin } = await requireMember();
   const p = JSON.parse(String(form.get("payload"))) as KocPayload;
   if (!p.koc.name.trim()) return "Cần nhập tên KOC.";
   if (!p.contract.start_date || !p.contract.end_date) return "Cần nhập ngày bắt đầu và kết thúc hợp đồng.";
@@ -90,14 +91,19 @@ export async function saveKoc(_prev: string | null, form: FormData): Promise<str
     if (r.error) return r.error.message;
   }
 
-  const keep = p.samples.filter((x) => x.id).map((x) => x.id!);
-  let del = supabase.from("koc_samples").delete().eq("koc_id", kocId);
-  if (keep.length) del = del.not("id", "in", `(${keep.join(",")})`);
-  await del;
-  for (const x of p.samples.filter((s) => s.name.trim())) {
-    const row = { koc_id: kocId, batch: text(x.batch), name: x.name.trim(), qty: num(x.qty) ?? 1, must_return: x.must_return, due_date: x.due_date || null };
-    const r = x.id ? await supabase.from("koc_samples").update(row).eq("id", x.id) : await supabase.from("koc_samples").insert(row);
-    if (r.error) return r.error.message;
+  // Samples carry cost, so only admins change them (the database refuses members too).
+  if (isAdmin) {
+    const keep = p.samples.filter((x) => x.id).map((x) => x.id!);
+    let del = supabase.from("koc_samples").delete().eq("koc_id", kocId);
+    if (keep.length) del = del.not("id", "in", `(${keep.join(",")})`);
+    await del;
+    for (const x of p.samples.filter((s) => s.name.trim())) {
+      const row = { koc_id: kocId, batch: text(x.batch), name: x.name.trim(), qty: num(x.qty) ?? 1, must_return: x.must_return, due_date: x.due_date || null };
+      const r = x.id
+        ? await supabase.from("koc_samples").update(row).eq("id", x.id)
+        : await supabase.from("koc_samples").insert({ ...row, unit_price: catalogPrice(row.name) });
+      if (r.error) return r.error.message;
+    }
   }
 
   if (handle) {
@@ -149,10 +155,81 @@ export async function deleteManualSession(id: string) {
 
 export async function markSampleReturned(id: string, returnedQty: number | null) {
   const { supabase } = await requireMember();
-  await supabase
-    .from("koc_samples")
-    .update({ returned_qty: returnedQty, returned_at: returnedQty == null ? null : new Date().toISOString().slice(0, 10) })
-    .eq("id", id);
+  if (returnedQty != null && !(returnedQty >= 0)) return;
+  if (AUTH_ON) {
+    // Members may not write koc_samples directly; this function only sets the returned fields.
+    await supabase.rpc("koc_mark_sample_returned", { sample_id: id, new_qty: returnedQty });
+  } else {
+    await supabase
+      .from("koc_samples")
+      .update({ returned_qty: returnedQty, returned_at: returnedQty == null ? null : new Date().toISOString().slice(0, 10) })
+      .eq("id", id);
+  }
+  revalidatePath("/samples");
+  revalidatePath("/");
+}
+
+const price = (v: unknown) => (String(v ?? "").trim() ? Math.max(0, money(v)) : null);
+const pctOf = (v: unknown) => Math.min(100, Math.max(0, num(v) ?? 0));
+
+/** Admins: one sample line, either a new batch or a line added to an existing one. */
+export async function addSample(_prev: string | null, form: FormData): Promise<string | null> {
+  const { supabase } = await requireAdmin();
+  const kocId = text(form.get("koc_id"));
+  const name = text(form.get("name"));
+  const qty = num(form.get("qty"));
+  if (!kocId || !name) return "Cần chọn KOC và sản phẩm.";
+  if (qty == null || qty <= 0) return "Số lượng gửi phải lớn hơn 0.";
+  const { error } = await supabase.from("koc_samples").insert({
+    koc_id: kocId,
+    batch: text(form.get("batch")),
+    name: name.slice(0, 200),
+    qty,
+    must_return: form.get("must_return") === "on" || form.get("must_return") === "1",
+    due_date: text(form.get("due_date")),
+    unit_price: price(form.get("unit_price")) ?? catalogPrice(name),
+    discount_pct: pctOf(form.get("discount_pct")),
+  });
+  if (error) return error.message;
+  revalidatePath("/samples");
+  revalidatePath("/");
+  return null;
+}
+
+export async function updateSample(id: string, patch: { name?: string; qty?: string; unit_price?: string; discount_pct?: string }) {
+  const { supabase } = await requireAdmin();
+  const row: Record<string, unknown> = {};
+  if (patch.name !== undefined) {
+    const name = patch.name.trim();
+    if (!name) throw new Error("Tên sản phẩm không được để trống.");
+    row.name = name.slice(0, 200);
+  }
+  if (patch.qty !== undefined) {
+    const q = num(patch.qty);
+    if (q == null || q < 0) throw new Error("Số lượng không hợp lệ.");
+    row.qty = q;
+  }
+  if (patch.unit_price !== undefined) row.unit_price = price(patch.unit_price);
+  if (patch.discount_pct !== undefined) row.discount_pct = pctOf(patch.discount_pct);
+  const { error } = await supabase.from("koc_samples").update(row).eq("id", id);
+  if (error) throw new Error(error.message);
+  revalidatePath("/samples");
+  revalidatePath("/");
+}
+
+export async function deleteSample(id: string) {
+  const { supabase } = await requireAdmin();
+  const { error } = await supabase.from("koc_samples").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+  revalidatePath("/samples");
+  revalidatePath("/");
+}
+
+export async function deleteSampleBatch(kocId: string, batch: string | null) {
+  const { supabase } = await requireAdmin();
+  const q = supabase.from("koc_samples").delete().eq("koc_id", kocId);
+  const { error } = await (batch ? q.eq("batch", batch) : q.is("batch", null));
+  if (error) throw new Error(error.message);
   revalidatePath("/samples");
   revalidatePath("/");
 }

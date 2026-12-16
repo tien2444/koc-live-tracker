@@ -79,6 +79,8 @@ export interface Sample {
   qty: number;
   must_return: boolean;
   due_date: string | null;
+  unit_price: number | null;
+  discount_pct: number;
   returned_qty: number | null;
   returned_at: string | null;
 }
